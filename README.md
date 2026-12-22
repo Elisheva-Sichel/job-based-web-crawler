@@ -22,6 +22,7 @@ docker compose up --build
 | API health | http://localhost:5000/health (`/health/live`, `/health/ready`) |
 | Worker health | http://localhost:5001/health (replicas 2–3: ports 5002, 5003) |
 | Kafka UI (topics, messages, DLQ) | http://localhost:8085 |
+| Database UI (Adminer: tables, rows, SQL) | http://localhost:8089 — system *PostgreSQL*, server `postgres`, user/password/database `crawler` |
 | Demo site (to crawl offline) | http://localhost:8088 — crawl it as **`http://demo-site/`** |
 
 Try it: open the UI, enter `http://demo-site/` (a small local site with internal, external, broken and PDF links) or any public site, and click **Start Crawl**.

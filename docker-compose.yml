@@ -75,6 +75,17 @@ services:
     ports:
       - "127.0.0.1:8085:8080"
 
+  # Browse the database tables (jobs, pages, page_edges) in a web UI. Dev only; sign in with the Postgres credentials.
+  adminer:
+    image: adminer:4.8.1
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    ports:
+      - "127.0.0.1:8089:8080"
+
   # One-shot: applies EF migrations with the API image, then exits. API and Worker wait for it,
   # so schema changes never race between processes.
   migrator:
