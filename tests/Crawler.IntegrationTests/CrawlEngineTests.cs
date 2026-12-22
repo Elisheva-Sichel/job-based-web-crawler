@@ -105,6 +105,29 @@ public class CrawlEngineTests
     }
 
     [Fact]
+    public async Task Start_page_redirecting_to_another_domain_does_not_widen_the_crawl()
+    {
+        // A start URL that redirects elsewhere (possibly to an internal host) must not make that host crawlable.
+        var site = new FixtureSite()
+            .AlsoServe("internal.test")
+            .Redirect(Root, "https://internal.test/")
+            .Html("/", """
+                <a href="/admin">relative, on internal.test</a>
+                <a href="https://internal.test/secrets">absolute, on internal.test</a>
+                <a href="https://example.com/contact">original host</a>
+                """)
+            .Html("/admin", "<p>admin</p>")
+            .Html("/secrets", "<p>secrets</p>")
+            .Html("/contact", "<p>contact</p>");
+
+        var outcome = await Engine(site).RunAsync(Job(), CancellationToken.None);
+
+        Assert.Equal(new CrawlOutcome.Completed(2, PageLimitReached: false), outcome);
+        Assert.Equal([Root, "https://example.com/contact"], _store.Pages.Select(p => p.Page.Url).Order(StringComparer.Ordinal));
+        Assert.Equal(1, _store.Page(Root).Page.InternalLinkCount);
+    }
+
+    [Fact]
     public async Task Pages_at_max_depth_are_analyzed_but_their_links_are_not_followed()
     {
         await Engine(FixtureSite.ExampleSite()).RunAsync(Job(maxDepth: 1), CancellationToken.None);

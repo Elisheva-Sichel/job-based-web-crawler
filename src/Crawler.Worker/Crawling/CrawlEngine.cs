@@ -15,8 +15,9 @@ namespace Crawler.Worker.Crawling;
 ///    (same parent, same page set under the MaxPages limit) no matter which fetch finished first,
 ///    which is what lets a redelivered job reproduce the same rows.
 ///  - Only links on the starting host are followed; every link is still stored as an edge.
-///  - If the start page redirects to another host (example.com → www.example.com), that host also counts
-///    as internal, and the address it landed on counts as the start page, so it is not crawled again.
+///  - If the start page redirects between example.com and www.example.com, the other one also counts as
+///    internal, and the address it landed on counts as the start page, so it is not crawled again.
+///    A redirect to any other host does not widen the crawl.
 /// Transient by DI lifetime: one instance per job.
 /// </summary>
 public sealed class CrawlEngine(
@@ -167,9 +168,10 @@ public sealed class CrawlEngine(
         var landedOn = fetch.FinalUrl is { } finalUrl ? UrlNormalizer.Normalize(finalUrl.AbsoluteUri) : null;
         CrawledPage page;
 
-        if (isRoot && fetch.IsSuccess && landedOn is not null)
+        if (isRoot && fetch.IsSuccess && landedOn is not null && IsWwwVariant(landedOn.Host, job.StartingHost))
         {
-            // The start page redirected (e.g. to www.): that host is the site the user meant to crawl.
+            // example.com ↔ www.example.com is the same site. A redirect anywhere else does not widen the crawl:
+            // otherwise any URL that redirects could point the crawler at another (possibly internal) host.
             _internalHosts.Add(landedOn.Host);
         }
 
@@ -195,6 +197,12 @@ public sealed class CrawlEngine(
 
         var rootFailure = isRoot && !fetch.IsSuccess ? $"Start page {item.Url} failed: {fetch.Error}" : null;
         return new PageResult(item, pageId, links, landedOn, rootFailure);
+    }
+
+    private static bool IsWwwVariant(string host, string startingHost)
+    {
+        static string WithoutWww(string h) => h.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? h[4..] : h;
+        return string.Equals(WithoutWww(host), WithoutWww(startingHost), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Polls the job status; a cancel from the API stops the crawl between pages.</summary>

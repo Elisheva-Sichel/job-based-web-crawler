@@ -52,7 +52,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 ### Tests
 
 ```bash
-dotnet test Crawler.sln        # 151 tests; the Postgres tests need Docker running (Testcontainers)
+dotnet test Crawler.sln        # 152 tests; the Postgres tests need Docker running (Testcontainers)
 cd web && npm ci && npm run lint && npm run build
 ```
 
@@ -137,7 +137,7 @@ cd web && npm install && npm run dev        # http://localhost:5173, proxies /ap
 | Duplicates | Each normalized URL is crawled **once per job**. A link to an already-seen page becomes an edge only |
 | Limits | `MaxPagesPerJob` 200 (API config), 4 concurrent fetches, 10 s per HTTP attempt, 2 MB max HTML, 15 min max per job |
 | HTTP retries | Polly v8 pipeline: total timeout → retry (2×, exponential + jitter, honors `Retry-After`) → per-attempt timeout. Retries on network errors, timeouts, 408, 429 and 5xx. **TLS/certificate failures are not retried.** No circuit breaker, because one HTTP client serves every crawled host |
-| Redirects | Followed (max 5). Relative links resolve against the final URL; the page row keeps the requested URL. A start page that redirects to another host (e.g. `www.`) makes that host internal too |
+| Redirects | Followed (max 5). Relative links resolve against the final URL; the page row keeps the requested URL. A start page that redirects to its `www.` variant (or back) makes that host internal too; other hosts do not |
 
 ### Domain Link Ratio
 
@@ -145,7 +145,7 @@ cd web && npm install && npm run dev        # http://localhost:5173, proxies /ap
 
 - `mailto:`, `tel:`, `javascript:` and other non-http(s) links are not counted at all.
 - A page with no links gets 0.
-- "Internal" means the link's host equals the **job's starting host** (exact, case-insensitive match), or the host the start page redirected to (see Assumptions). The ratio therefore depends on the job, not only on the page.
+- "Internal" means the link's host equals the **job's starting host** (exact, case-insensitive match), or its `www.` variant when the start page redirected there (see Assumptions). The ratio therefore depends on the job, not only on the page.
 - It is computed in `PageLinks.Analyze` and covered by unit tests.
 
 Example (`http://demo-site/`):
@@ -291,7 +291,7 @@ A very short crawl can finish before the first check. It then keeps its pages, b
 
 ---
 
-## 8. Tests (151)
+## 8. Tests (152)
 
 | Suite | What it covers |
 |---|---|
@@ -300,7 +300,7 @@ A very short crawl can finish before the first check. It then keeps its pages, b
 | Unit: `CrawlJobTests`, `PageTreeTests`, `HtmlLinkExtractorTests` | State machine and validation, tree building and ordering, `<a href>` only, `<base href>`, broken HTML |
 | Unit: `MessageHandlingTests`, `HttpRetryPolicyTests`, `PageFetcherTests` | Poison message detection, retry message (`attempt`, `notBefore`), transient vs. permanent classification, retry topic vs. DLQ by attempt, HTTP retry predicate (5xx/429/408/network yes; 4xx and TLS no), a stalled response body times out |
 | API: `JobEndpointsTests` (in-memory host) | 202 + Location + published message + correlation id, 400 per field, 503 marks the job Failed, 404, history paging and validation, cancel then 409, liveness |
-| **Integration: `CrawlEngineTests` (local HTML fixtures)** | Real fetcher + parser + engine over `tests/…/Fixtures/example-site`: exact ratios, parents and edges; depth 0/1; page limit; each URL fetched once; **same job twice → identical rows**; PDF/404/503/TLS-error children; start page 404 or TLS error → Failed at once, 503 → retry; cancel; start page redirecting to `www.` |
+| **Integration: `CrawlEngineTests` (local HTML fixtures)** | Real fetcher + parser + engine over `tests/…/Fixtures/example-site`: exact ratios, parents and edges; depth 0/1; page limit; each URL fetched once; **same job twice → identical rows**; PDF/404/503/TLS-error children; start page 404 or TLS error → Failed at once, 503 → retry; cancel; start page redirecting to `www.` (followed) or to another domain (not followed) |
 | **Integration: `CrawlJobProcessorTests`** | The job lifecycle per delivered message: Pending → Completed; a duplicate of a completed job changes nothing; a redelivered Running job is re-crawled and keeps its start time; canceled before or during the crawl stays Canceled; start page 404 → Failed, 503 → transient (stays Running for the retry); unknown job → poison; DLQ marks Running jobs Failed but never touches finished ones |
 | **Integration: `PostgresStoreTests` (Testcontainers)** | Real SQL: upsert idempotency, first discovery keeps the tree position, edges replaced, the same URL in two jobs, summary, progress never backwards, optimistic concurrency conflict, history order |
 
@@ -310,9 +310,9 @@ Verified manually on the running stack: the happy path, a duplicate Kafka messag
 
 ## 9. Assumptions
 
-- **Starting domain = host of the submitted URL, plus the host the start page redirects to.**
+- **Starting domain = host of the submitted URL, plus its `www.` variant if the start page redirects there.**
   - Hosts match exactly otherwise: `blog.example.com` is external to `example.com`.
-  - The redirect rule is an assumption beyond the spec. Many sites send `example.com` to `www.example.com`. Read literally, every link on such a site would be external and the crawl would stop after one page, which is clearly not what the user meant. The address the start page landed on also counts as the start page, so it is not crawled a second time.
+  - The redirect rule is an assumption beyond the spec. Many sites send `example.com` to `www.example.com`. Read literally, every link on such a site would be external and the crawl would stop after one page, which is clearly not what the user meant. The address the start page landed on also counts as the start page, so it is not crawled a second time. Only `example.com` and `www.example.com` are treated as one site: a redirect to any other host does not widen the crawl, so a redirecting URL cannot point the crawler at another (possibly internal) host.
   - Scheme and port are ignored for "internal", so `http://` and `https://` on the same host are both internal.
 - **Links** are `<a href>` only (not `<link>`, `<script>` or `<img>`), counted once per distinct normalized URL. A self-link counts as a link.
 - **Paths are case-sensitive and the trailing slash is significant:** `/a` and `/a/` are different URLs, as they can be different resources.
