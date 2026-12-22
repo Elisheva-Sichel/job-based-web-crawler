@@ -22,7 +22,7 @@ docker compose up --build
 | **Web UI** | http://localhost:3000 |
 | Crawl API + Swagger | http://localhost:5000/swagger |
 | API health | http://localhost:5000/health (`/health/live`, `/health/ready`) |
-| Worker health | http://localhost:5001/health (replicas 2–3: ports 5002, 5003) |
+| Worker health | http://localhost:500X/health — Docker gives each worker replica a free port from 5001–5003; `docker compose ps worker` shows which |
 | Kafka UI (topics, messages, DLQ) | http://localhost:8085 |
 | Database UI (Adminer: tables, rows, SQL) | http://localhost:8089 — system *PostgreSQL*, server `postgres`, user/password/database `crawler` |
 | Demo site (to crawl offline) | http://localhost:8088 — crawl it as **`http://demo-site/`** |
