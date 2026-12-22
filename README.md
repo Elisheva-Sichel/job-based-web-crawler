@@ -357,7 +357,7 @@ Verified manually on the running stack: the happy path, a duplicate Kafka messag
 4. **UI, fixture-based integration tests, Postgres tests, an end-to-end run, docs and CI.**
 
 **Cut or simplified, and why:**
-- **One message per page.** The extra complexity buys nothing with Kafka keying (see Architecture).
+- **One message per page.** For jobs of at most 200 pages, the shared bookkeeping it needs (claims, limits, completion) costs more than it gains (see Architecture).
 - **Outbox.** Replaced by compensation (mark the job Failed) plus documentation, given the time.
 - **SignalR/SSE.** Polling is enough and more robust.
 - **robots.txt, rate limiting, auth, SSRF guard.** Important for production, not for demonstrating the design.
