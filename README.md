@@ -51,7 +51,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 ### Tests
 
 ```bash
-dotnet test Crawler.sln        # 134 tests; the Postgres tests need Docker running (Testcontainers)
+dotnet test Crawler.sln        # 135 tests; the Postgres tests need Docker running (Testcontainers)
 cd web && npm ci && npm run lint && npm run build
 ```
 
@@ -290,14 +290,14 @@ A very short crawl can finish before the first check. It then keeps its pages, b
 
 ---
 
-## 8. Tests (134)
+## 8. Tests (135)
 
 | Suite | What it covers |
 |---|---|
 | Unit: `UrlNormalizerTests` | Relative links (`../`, `./`, `//host`, `?q`), fragments, case, ports, user info, dot segments, rejected schemes, max length |
 | Unit: `PageLinksTests` | The ratio: design example (2/3), zero links, only ignored links, all internal/external, subdomains are external, ratio depends on the starting host |
 | Unit: `CrawlJobTests`, `PageTreeTests`, `HtmlLinkExtractorTests` | State machine and validation, tree building and ordering, `<a href>` only, `<base href>`, broken HTML |
-| Unit: `MessageHandlingTests`, `HttpRetryPolicyTests` | Poison message detection, retry message (`attempt`, `notBefore`), transient vs. permanent classification, HTTP retry predicate (5xx/429/408/network yes; 4xx and TLS no) |
+| Unit: `MessageHandlingTests`, `HttpRetryPolicyTests`, `PageFetcherTests` | Poison message detection, retry message (`attempt`, `notBefore`), transient vs. permanent classification, HTTP retry predicate (5xx/429/408/network yes; 4xx and TLS no), a stalled response body times out |
 | API: `JobEndpointsTests` (in-memory host) | 202 + Location + published message + correlation id, 400 per field, 503 marks the job Failed, 404, history paging and validation, cancel then 409, liveness |
 | **Integration: `CrawlEngineTests` (local HTML fixtures)** | Real fetcher + parser + engine over `tests/…/Fixtures/example-site`: exact ratios, parents and edges; depth 0/1; page limit; each URL fetched once; **same job twice → identical rows**; PDF/404/503/TLS-error children; start page 404 or TLS error → Failed at once, 503 → retry; cancel |
 | **Integration: `PostgresStoreTests` (Testcontainers)** | Real SQL: upsert idempotency, first discovery keeps the tree position, edges replaced, the same URL in two jobs, summary, progress never backwards, optimistic concurrency conflict, history order |
@@ -334,7 +334,9 @@ Verified manually on the running stack: the happy path, a duplicate Kafka messag
 - `COUNT(*)` for history totals and offset paging. Keyset paging on `(created_at, id)` would scale better, and the index already supports it.
 - **Encodings:** HTML charsets other than those built into .NET fall back to UTF-8.
 - **TLS-inspecting networks** (corporate proxies, filtering services). These re-sign HTTPS traffic with their own root CA. The host OS trusts that CA, but the Linux containers do not, so every HTTPS crawl fails with *"TLS certificate not trusted: … PartialChain"*. Crawl `http://demo-site/` or use a normal network. The fix would be to add the proxy's root CA to the worker image (`update-ca-certificates`).
-- **No authentication or authorization**, and no SSRF protection: the worker will fetch internal addresses if asked.
+- **No authentication or authorization.** Anyone who can reach the API can create, read and cancel any job. Production would put the API behind an identity provider, store an owner id on each job and filter every query by it.
+- **No SSRF protection.** The worker fetches whatever the URL points to, including `localhost`, private IP ranges and cloud metadata addresses, and follows redirects without re-checking the target. The fix: a `SocketsHttpHandler.ConnectCallback` that resolves the host and refuses private, loopback and link-local addresses before connecting. It runs for every connection, including redirect hops, and closes DNS-rebinding tricks too. The demo site would need an explicit development allow-list.
+- **Development credentials.** Postgres uses a fixed password from `docker-compose.yml`, and Kafka and Kafka UI have no authentication. Their host ports are bound to `127.0.0.1`, so they are reachable only from this machine. Production would use secrets and a least-privilege database role.
 - **No frontend tests.**
 
 ---
@@ -385,7 +387,7 @@ Verified manually on the running stack: the happy path, a duplicate Kafka messag
 
    Without Kubernetes, a small "autoscaler" service could read the lag through the Kafka Admin API and call `docker compose up --scale`. That needs the Docker socket mounted, which I would not ship.
 3. A DLQ replay endpoint or tool (reset the job to `Pending`, re-publish).
-4. Per-host politeness: robots.txt, rate limit, shared across jobs. Plus an SSRF guard (block private IP ranges).
+4. Per-host politeness: robots.txt, rate limit, shared across jobs. Plus an SSRF guard that checks the resolved IP on every connection, including redirects (see Known limitations).
 5. Metrics and tracing with OpenTelemetry: pages/s, fetch latency, retries, consumer lag, DLQ count.
 6. Children loaded per tree node, keyset pagination, and caching of completed trees.
 7. Resuming a redelivered job from its stored frontier instead of re-crawling.
