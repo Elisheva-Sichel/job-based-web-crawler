@@ -1,5 +1,7 @@
 # Job-based Web Crawler
 
+[![CI](https://github.com/Elisheva-Sichel/job-based-web-crawler/actions/workflows/ci.yml/badge.svg)](https://github.com/Elisheva-Sichel/job-based-web-crawler/actions/workflows/ci.yml)
+
 Submit a URL, a worker crawls it asynchronously through Kafka, and a React UI shows live progress,
 the tree of discovered pages and each page's **Domain Link Ratio**.
 
