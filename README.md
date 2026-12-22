@@ -363,40 +363,52 @@ Verified manually on the running stack: the happy path, a duplicate Kafka messag
 - **robots.txt, rate limiting, auth, SSRF guard.** Important for production, not for demonstrating the design.
 - **Frontend tests.** Backend behaviour has more weight, and the UI is thin.
 
-**Next, with more time:**
-1. A transactional outbox, plus a sweeper for stale `Pending` and `Running` jobs.
-2. **Autoscale workers on consumer lag: 1 when quiet, 3 when busy.** Docker Compose cannot autoscale, so this belongs to the deployment platform. On Kubernetes, use a [KEDA](https://keda.sh) `ScaledObject` with the Kafka scaler:
+**Next, with more time (most important first):**
 
-   ```yaml
-   apiVersion: keda.sh/v1alpha1
-   kind: ScaledObject
-   metadata: { name: crawl-worker }
-   spec:
-     scaleTargetRef: { name: crawl-worker }   # the worker Deployment
-     minReplicaCount: 1                      # quiet: one worker
-     maxReplicaCount: 3                      # = partitions of crawl-jobs; more would idle
-     cooldownPeriod: 300                     # scale down only after 5 quiet minutes
-     triggers:
-       - type: kafka
-         metadata:
-           bootstrapServers: kafka:9092
-           consumerGroup: crawl-worker
-           topic: crawl-jobs
-           lagThreshold: "2"                 # target lag per replica; a message = a whole job (minutes), so keep it low
-           offsetResetPolicy: earliest
-   ```
+1. **Reliability.**
+   - A transactional outbox, plus a sweeper that re-publishes stale `Pending` jobs and recovers stuck `Running` ones.
+   - A DLQ replay tool: reset the job to `Pending` and re-publish.
+   - Resume a redelivered job from its stored frontier instead of re-crawling it.
+2. **Security and politeness.**
+   - An SSRF guard that checks the resolved IP on every connection, including redirects (see Known limitations).
+   - Authentication, with jobs owned by a user.
+   - robots.txt and a per-host rate limit shared across jobs.
+3. **Scale.**
+   - Autoscale workers on consumer lag (details below).
+   - A shared page cache across jobs (e.g. Redis), keyed by normalized URL with a short TTL (e.g. 10 minutes). It stores the HTTP status, final URL and extracted links, so jobs crawling the same popular pages at the same time do not fetch them again. The ratio is still computed per job, because it depends on the job's starting host. Trade-off: a job may see a page up to one TTL old, against the "every job is a fresh snapshot" assumption; the short TTL keeps that window small.
+   - Load the tree's children per node, keyset pagination for history, and cache completed trees.
+4. **Operations.**
+   - Metrics and tracing with OpenTelemetry: pages/s, fetch latency, retries, consumer lag, DLQ count.
+   - Retention: a daily task deletes jobs that finished more than N days ago (e.g. 30), in small batches; the cascade removes their pages and edges. At larger scale, partition `pages` and `page_edges` by month and drop old partitions.
+5. **UI.** Server-sent events (SSE) for live progress instead of polling, and frontend tests (Vitest + React Testing Library).
 
-   Why it is safe:
-   - Scale-down sends SIGTERM. The worker closes its consumer, and the uncommitted in-flight job is redelivered and re-crawled idempotently.
-   - `terminationGracePeriodSeconds` should cover a typical job, so most jobs finish instead of restarting.
+### Autoscaling workers on lag: 1 when quiet, 3 when busy
 
-   To go beyond 3 workers, add partitions first. Combine this with the background-processing change above, so that scaling does not wait for busy workers.
+Docker Compose cannot autoscale, so this belongs to the deployment platform. On Kubernetes, use a [KEDA](https://keda.sh) `ScaledObject` with the Kafka scaler:
 
-   Without Kubernetes, a small "autoscaler" service could read the lag through the Kafka Admin API and call `docker compose up --scale`. That needs the Docker socket mounted, which I would not ship.
-3. A DLQ replay endpoint or tool (reset the job to `Pending`, re-publish).
-4. Per-host politeness: robots.txt, rate limit, shared across jobs. Plus an SSRF guard that checks the resolved IP on every connection, including redirects (see Known limitations).
-5. Metrics and tracing with OpenTelemetry: pages/s, fetch latency, retries, consumer lag, DLQ count.
-6. Children loaded per tree node, keyset pagination, and caching of completed trees.
-7. Resuming a redelivered job from its stored frontier instead of re-crawling.
-8. SSE for live progress; frontend tests (Vitest + React Testing Library).
-9. **Retention.** A daily background task deletes jobs that finished more than N days ago (configurable, e.g. 30), in small batches so no table stays locked for long; the cascade removes their pages and edges. At larger scale, partition `pages` and `page_edges` by month and drop whole old partitions, which is instant and leaves no table bloat.
+```yaml
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: { name: crawl-worker }
+spec:
+  scaleTargetRef: { name: crawl-worker }   # the worker Deployment
+  minReplicaCount: 1                      # quiet: one worker
+  maxReplicaCount: 3                      # = partitions of crawl-jobs; more would idle
+  cooldownPeriod: 300                     # scale down only after 5 quiet minutes
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka:9092
+        consumerGroup: crawl-worker
+        topic: crawl-jobs
+        lagThreshold: "2"                 # target lag per replica; a message = a whole job (minutes), so keep it low
+        offsetResetPolicy: earliest
+```
+
+Why it is safe:
+- Scale-down sends SIGTERM. The worker closes its consumer, and the uncommitted in-flight job is redelivered and re-crawled idempotently.
+- `terminationGracePeriodSeconds` should cover a typical job, so most jobs finish instead of restarting.
+
+To go beyond 3 workers, add partitions first. Combine this with processing on a background task (see "Rebalances wait for busy workers" in Known limitations), so that scaling does not wait for busy workers.
+
+Without Kubernetes, a small "autoscaler" service could read the lag through the Kafka Admin API and call `docker compose up --scale`. That needs the Docker socket mounted, which I would not ship.
