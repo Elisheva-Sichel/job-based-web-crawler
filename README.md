@@ -52,7 +52,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-se
 ### Tests
 
 ```bash
-dotnet test Crawler.sln        # 135 tests; the Postgres tests need Docker running (Testcontainers)
+dotnet test Crawler.sln        # 151 tests; the Postgres tests need Docker running (Testcontainers)
 cd web && npm ci && npm run lint && npm run build
 ```
 
@@ -137,7 +137,7 @@ cd web && npm install && npm run dev        # http://localhost:5173, proxies /ap
 | Duplicates | Each normalized URL is crawled **once per job**. A link to an already-seen page becomes an edge only |
 | Limits | `MaxPagesPerJob` 200 (API config), 4 concurrent fetches, 10 s per HTTP attempt, 2 MB max HTML, 15 min max per job |
 | HTTP retries | Polly v8 pipeline: total timeout → retry (2×, exponential + jitter, honors `Retry-After`) → per-attempt timeout. Retries on network errors, timeouts, 408, 429 and 5xx. **TLS/certificate failures are not retried.** No circuit breaker, because one HTTP client serves every crawled host |
-| Redirects | Followed (max 5). Relative links resolve against the final URL; the page row keeps the requested URL |
+| Redirects | Followed (max 5). Relative links resolve against the final URL; the page row keeps the requested URL. A start page that redirects to another host (e.g. `www.`) makes that host internal too |
 
 ### Domain Link Ratio
 
@@ -145,7 +145,7 @@ cd web && npm install && npm run dev        # http://localhost:5173, proxies /ap
 
 - `mailto:`, `tel:`, `javascript:` and other non-http(s) links are not counted at all.
 - A page with no links gets 0.
-- "Internal" means the link's host equals the **job's starting host** (exact, case-insensitive match). The ratio therefore depends on the job, not only on the page.
+- "Internal" means the link's host equals the **job's starting host** (exact, case-insensitive match), or the host the start page redirected to (see Assumptions). The ratio therefore depends on the job, not only on the page.
 - It is computed in `PageLinks.Analyze` and covered by unit tests.
 
 Example (`http://demo-site/`):
@@ -291,16 +291,17 @@ A very short crawl can finish before the first check. It then keeps its pages, b
 
 ---
 
-## 8. Tests (135)
+## 8. Tests (151)
 
 | Suite | What it covers |
 |---|---|
 | Unit: `UrlNormalizerTests` | Relative links (`../`, `./`, `//host`, `?q`), fragments, case, ports, user info, dot segments, rejected schemes, max length |
-| Unit: `PageLinksTests` | The ratio: design example (2/3), zero links, only ignored links, all internal/external, subdomains are external, ratio depends on the starting host |
+| Unit: `PageLinksTests` | The ratio: design example (2/3), zero links, only ignored links, all internal/external, subdomains are external, ratio depends on the starting host, several internal hosts after a redirect |
 | Unit: `CrawlJobTests`, `PageTreeTests`, `HtmlLinkExtractorTests` | State machine and validation, tree building and ordering, `<a href>` only, `<base href>`, broken HTML |
-| Unit: `MessageHandlingTests`, `HttpRetryPolicyTests`, `PageFetcherTests` | Poison message detection, retry message (`attempt`, `notBefore`), transient vs. permanent classification, HTTP retry predicate (5xx/429/408/network yes; 4xx and TLS no), a stalled response body times out |
+| Unit: `MessageHandlingTests`, `HttpRetryPolicyTests`, `PageFetcherTests` | Poison message detection, retry message (`attempt`, `notBefore`), transient vs. permanent classification, retry topic vs. DLQ by attempt, HTTP retry predicate (5xx/429/408/network yes; 4xx and TLS no), a stalled response body times out |
 | API: `JobEndpointsTests` (in-memory host) | 202 + Location + published message + correlation id, 400 per field, 503 marks the job Failed, 404, history paging and validation, cancel then 409, liveness |
-| **Integration: `CrawlEngineTests` (local HTML fixtures)** | Real fetcher + parser + engine over `tests/…/Fixtures/example-site`: exact ratios, parents and edges; depth 0/1; page limit; each URL fetched once; **same job twice → identical rows**; PDF/404/503/TLS-error children; start page 404 or TLS error → Failed at once, 503 → retry; cancel |
+| **Integration: `CrawlEngineTests` (local HTML fixtures)** | Real fetcher + parser + engine over `tests/…/Fixtures/example-site`: exact ratios, parents and edges; depth 0/1; page limit; each URL fetched once; **same job twice → identical rows**; PDF/404/503/TLS-error children; start page 404 or TLS error → Failed at once, 503 → retry; cancel; start page redirecting to `www.` |
+| **Integration: `CrawlJobProcessorTests`** | The job lifecycle per delivered message: Pending → Completed; a duplicate of a completed job changes nothing; a redelivered Running job is re-crawled and keeps its start time; canceled before or during the crawl stays Canceled; start page 404 → Failed, 503 → transient (stays Running for the retry); unknown job → poison; DLQ marks Running jobs Failed but never touches finished ones |
 | **Integration: `PostgresStoreTests` (Testcontainers)** | Real SQL: upsert idempotency, first discovery keeps the tree position, edges replaced, the same URL in two jobs, summary, progress never backwards, optimistic concurrency conflict, history order |
 
 Verified manually on the running stack: the happy path, a duplicate Kafka message (Completed and Running), cancel and 409, validation, an unreachable start page → retry 5 s → 10 s → DLQ → Failed, a poison message → DLQ, and the health endpoints.
@@ -309,8 +310,9 @@ Verified manually on the running stack: the happy path, a duplicate Kafka messag
 
 ## 9. Assumptions
 
-- **Starting domain = exact host of the submitted URL.**
-  - `www.example.com` and `example.com` are different hosts, so a start URL that redirects to `www.` will see every link as external. This follows the spec literally.
+- **Starting domain = host of the submitted URL, plus the host the start page redirects to.**
+  - Hosts match exactly otherwise: `blog.example.com` is external to `example.com`.
+  - The redirect rule is an assumption beyond the spec. Many sites send `example.com` to `www.example.com`. Read literally, every link on such a site would be external and the crawl would stop after one page, which is clearly not what the user meant. The address the start page landed on also counts as the start page, so it is not crawled a second time.
   - Scheme and port are ignored for "internal", so `http://` and `https://` on the same host are both internal.
 - **Links** are `<a href>` only (not `<link>`, `<script>` or `<img>`), counted once per distinct normalized URL. A self-link counts as a link.
 - **Paths are case-sensitive and the trailing slash is significant:** `/a` and `/a/` are different URLs, as they can be different resources.
@@ -325,7 +327,9 @@ Verified manually on the running stack: the happy path, a duplicate Kafka messag
 
 - **No outbox.** The API saves the job and *then* publishes it. If publishing fails, the job is marked `Failed` and the API returns 503. However, a crash *between* the two steps leaves a `Pending` job with no message. The fix is a transactional outbox table plus a relay, or a sweeper that re-publishes stale `Pending` jobs.
 - **No robots.txt or per-host rate limiting.** Concurrency is capped at 4 per job, but several jobs against the same host are not coordinated.
-- **Retry backoff pauses the whole worker.** The wait for `notBefore` (5 s, then 10 s with the defaults) runs inside the single consume loop. For that time, the worker processes nothing at all, not even a new job on its `crawl-jobs` partition. Other workers are not affected. This is acceptable at this scale, because retries are rare and short.
+- **Redirects can produce duplicate pages.** A page is stored under the URL that was requested, so `/a` and `/a/` are both crawled even when one redirects to the other. Only the start page's redirect target is recognized as the same page. The fix: also de-duplicate on the final URL of every fetch.
+- **A re-crawl does not remove rows from an earlier attempt.** If a redelivered job finds fewer pages than the attempt that crashed (e.g. a page changed in between), the extra pages from the first attempt stay. That is rare and harmless for the counts shown, but not exact. The fix: delete the job's pages before a re-crawl, or mark rows with an attempt number.
+- **Retry backoff pauses the whole worker.** The wait for `notBefore` (5 s, then 10 s with the defaults) runs inside the single consume loop. It is capped at 1 minute, so the wait plus the 15-minute job limit stays below Kafka's 20-minute `max.poll.interval`. For that time, the worker processes nothing at all, not even a new job on its `crawl-jobs` partition. Other workers are not affected. This is acceptable at this scale, because retries are rare and short.
 
   The fix is the same as for the rebalance issue below. Either `Pause()` the retry partition and keep polling `crawl-jobs`, or use a separate consumer for the retry topic. A delay-queue or scheduler would also work.
 - **One job per worker at a time, and manual scaling.** Scale with `--scale worker=N`, up to the 3 partitions; more partitions allow more workers. There is no autoscaling (see "Next").

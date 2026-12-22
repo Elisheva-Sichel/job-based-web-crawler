@@ -131,7 +131,7 @@ function JobResults({ job }: { job: Job }) {
         <p className="muted">Partial result: the job is {job.status.toLowerCase()}.</p>
       )}
       <p className="muted small">
-        {tree.pageCount} page(s). Ratio = links to {hostOf(job.url)} / all links on the page.{' '}
+        {tree.pageCount} page(s). Ratio = links to {hostOf(job.url)} (or the host it redirects to) / all links on the page.{' '}
         <Link to="/history">Back to history</Link>
       </p>
       <PageTree jobId={job.jobId} roots={tree.roots} baseHost={hostOf(job.url)} />

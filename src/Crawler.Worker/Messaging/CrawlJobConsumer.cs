@@ -26,7 +26,8 @@ public sealed class CrawlJobConsumer(
     TimeProvider time,
     ILogger<CrawlJobConsumer> logger) : BackgroundService
 {
-    private static readonly TimeSpan MaxBackoffWait = TimeSpan.FromMinutes(5);
+    // Waiting happens inside the poll loop, so wait + MaxJobDurationMinutes (15) must stay below max.poll.interval (20).
+    private static readonly TimeSpan MaxBackoffWait = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan HandlerFailurePause = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ConsumeErrorPause = TimeSpan.FromSeconds(1);
 
@@ -152,7 +153,7 @@ public sealed class CrawlJobConsumer(
         {
             throw;
         }
-        catch (Exception ex) when (FailureClassifier.IsTransient(ex) && message.Attempt < _crawl.MaxJobAttempts)
+        catch (Exception ex) when (FailureClassifier.ShouldRetry(ex, message.Attempt, _crawl.MaxJobAttempts))
         {
             await RetryLaterAsync(message, ex, ct);
         }
@@ -250,7 +251,7 @@ public sealed class CrawlJobConsumer(
             ClientId = $"crawl-worker-{Environment.MachineName}",
             EnableAutoCommit = false,              // commit only after handling
             AutoOffsetReset = AutoOffsetReset.Earliest,
-            MaxPollIntervalMs = (int)TimeSpan.FromMinutes(20).TotalMilliseconds, // > MaxJobDurationMinutes + retry wait
+            MaxPollIntervalMs = (int)TimeSpan.FromMinutes(20).TotalMilliseconds, // > MaxJobDurationMinutes (15) + MaxBackoffWait (1)
             SessionTimeoutMs = 45_000,
             // Range balances partitions per topic, so with 3 workers each gets one crawl-jobs partition.
             // (CooperativeSticky balances the total across both topics and left a worker with no crawl-jobs partition.)

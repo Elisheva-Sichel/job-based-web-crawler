@@ -74,6 +74,37 @@ public class CrawlEngineTests
     }
 
     [Fact]
+    public async Task Start_page_redirecting_to_www_counts_the_www_host_as_internal_and_is_not_crawled_twice()
+    {
+        // example.com/ → www.example.com/, as many real sites do. Without special handling every link
+        // on the start page would look external and the crawl would stop after one page.
+        var site = new FixtureSite()
+            .AlsoServe("www.example.com")
+            .Redirect(Root, "https://www.example.com/")
+            .Html("/", """
+                <a href="/about">relative</a>
+                <a href="https://www.example.com/blog">absolute www</a>
+                <a href="https://www.example.com/">home, where we landed</a>
+                <a href="https://example.com/contact">original host</a>
+                <a href="https://github.com/example">external</a>
+                """)
+            .Html("/about", "<p>about</p>")
+            .Html("/blog", "<p>blog</p>")
+            .Html("/contact", "<p>contact</p>");
+
+        var outcome = await Engine(site).RunAsync(Job(), CancellationToken.None);
+
+        Assert.Equal(new CrawlOutcome.Completed(4, PageLimitReached: false), outcome);
+        var root = _store.Page(Root).Page;
+        Assert.Equal(4, root.InternalLinkCount);
+        Assert.Equal(0.8, root.DomainLinkRatio!.Value, precision: 10);
+        Assert.Equal(
+            [Root, "https://example.com/contact", "https://www.example.com/about", "https://www.example.com/blog"],
+            _store.Pages.Select(p => p.Page.Url).Order(StringComparer.Ordinal));
+        Assert.Equal(4, site.RequestCount); // the landing address was not fetched again
+    }
+
+    [Fact]
     public async Task Pages_at_max_depth_are_analyzed_but_their_links_are_not_followed()
     {
         await Engine(FixtureSite.ExampleSite()).RunAsync(Job(maxDepth: 1), CancellationToken.None);

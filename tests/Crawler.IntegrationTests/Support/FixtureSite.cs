@@ -10,6 +10,8 @@ namespace Crawler.IntegrationTests.Support;
 public sealed class FixtureSite : HttpMessageHandler
 {
     private readonly Dictionary<string, Func<HttpResponseMessage>> _routes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Uri> _redirects = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _hosts = new(StringComparer.OrdinalIgnoreCase) { "example.com" };
     private int _requestCount;
 
     public TimeSpan Delay { get; set; } = TimeSpan.Zero;
@@ -44,6 +46,23 @@ public sealed class FixtureSite : HttpMessageHandler
     public FixtureSite Throw(string path, Exception exception) =>
         Route(path, () => throw exception);
 
+    /// <summary>Serves the same paths on another host too (e.g. www.example.com).</summary>
+    public FixtureSite AlsoServe(string host)
+    {
+        _hosts.Add(host);
+        return this;
+    }
+
+    /// <summary>
+    /// Simulates HttpClientHandler following a redirect: a request for <paramref name="fromUrl"/> is answered
+    /// with the page at <paramref name="toUrl"/>, and the response's RequestUri is the final address.
+    /// </summary>
+    public FixtureSite Redirect(string fromUrl, string toUrl)
+    {
+        _redirects[new Uri(fromUrl).AbsoluteUri] = new Uri(toUrl);
+        return this;
+    }
+
     private FixtureSite Route(string path, Func<HttpResponseMessage> response)
     {
         _routes[path] = response;
@@ -59,10 +78,15 @@ public sealed class FixtureSite : HttpMessageHandler
         }
 
         var uri = request.RequestUri!;
-        var response = uri.Host == "example.com" && _routes.TryGetValue(uri.AbsolutePath, out var route)
+        if (_redirects.TryGetValue(uri.AbsoluteUri, out var target))
+        {
+            uri = target;
+        }
+
+        var response = _hosts.Contains(uri.Host) && _routes.TryGetValue(uri.AbsolutePath, out var route)
             ? route()
             : new HttpResponseMessage(HttpStatusCode.NotFound);
-        response.RequestMessage = request;
+        response.RequestMessage = uri == request.RequestUri ? request : new HttpRequestMessage(request.Method, uri);
         return response;
     }
 

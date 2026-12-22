@@ -84,6 +84,17 @@ public class PageLinksTests
     }
 
     [Fact]
+    public void Every_internal_host_counts_when_the_start_page_redirected()
+    {
+        string[] hrefs = ["https://example.com/a", "https://www.example.com/b", "https://blog.example.com/c", "https://other.org/"];
+
+        var links = PageLinks.Analyze(hrefs, Root, ["example.com", "www.example.com"]);
+
+        Assert.Equal(2, links.InternalCount);
+        Assert.Equal(0.5, links.DomainLinkRatio);
+    }
+
+    [Fact]
     public void Ratio_uses_the_job_starting_host_not_the_page_host()
     {
         var page = new Uri("https://blog.example.com/post");

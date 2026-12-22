@@ -35,14 +35,29 @@ public sealed class PageLinks
     /// <param name="startingHost">Host of the job's initial URL.</param>
     public static PageLinks Analyze(IEnumerable<string?> hrefs, Uri baseUrl, string startingHost)
     {
-        ArgumentNullException.ThrowIfNull(hrefs);
         ArgumentException.ThrowIfNullOrWhiteSpace(startingHost);
+        return Analyze(hrefs, baseUrl, [startingHost]);
+    }
+
+    /// <param name="hrefs">Raw href values as written in the HTML.</param>
+    /// <param name="baseUrl">The page URL, or its &lt;base href&gt; when present.</param>
+    /// <param name="internalHosts">
+    /// Hosts that count as "internal": the starting host, plus the host the start page redirected to, if any.
+    /// </param>
+    public static PageLinks Analyze(IEnumerable<string?> hrefs, Uri baseUrl, IReadOnlyCollection<string> internalHosts)
+    {
+        ArgumentNullException.ThrowIfNull(hrefs);
+        ArgumentNullException.ThrowIfNull(internalHosts);
+        if (internalHosts.Count == 0)
+        {
+            throw new ArgumentException("At least one internal host is required.", nameof(internalHosts));
+        }
 
         var links = hrefs
             .Select(href => UrlNormalizer.Normalize(href, baseUrl))
             .OfType<NormalizedUrl>()
             .DistinctBy(url => url.Value)
-            .Select(url => new OutgoingLink(url, url.IsOnHost(startingHost)))
+            .Select(url => new OutgoingLink(url, internalHosts.Any(url.IsOnHost)))
             .ToList();
 
         return new PageLinks(links);

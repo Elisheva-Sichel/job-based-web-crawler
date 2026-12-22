@@ -10,6 +10,13 @@ namespace Crawler.Worker.Messaging;
 /// </summary>
 public static class FailureClassifier
 {
+    /// <summary>
+    /// What to do with a message whose processing threw: retry it later only if the failure is transient
+    /// and the message has attempts left; otherwise send it to the DLQ.
+    /// </summary>
+    public static bool ShouldRetry(Exception ex, int attempt, int maxAttempts) =>
+        IsTransient(ex) && attempt < maxAttempts;
+
     public static bool IsTransient(Exception ex) => ex switch
     {
         TransientCrawlException => true,                     // start page unreachable / 5xx / timeout

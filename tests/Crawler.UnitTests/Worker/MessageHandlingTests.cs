@@ -61,4 +61,21 @@ public class MessageHandlingTests
     {
         Assert.Equal(transient, FailureClassifier.IsTransient(ex));
     }
+
+    [Theory]
+    [InlineData(1, true)]  // first delivery → crawl-jobs-retry
+    [InlineData(2, true)]  // second → crawl-jobs-retry again
+    [InlineData(3, false)] // last allowed attempt → DLQ
+    [InlineData(4, false)] // defensive: never retry past the limit
+    public void Transient_failure_is_retried_until_the_attempts_run_out(int attempt, bool retry)
+    {
+        Assert.Equal(retry, FailureClassifier.ShouldRetry(new TransientCrawlException("root down"), attempt, maxAttempts: 3));
+    }
+
+    [Fact]
+    public void Permanent_failure_goes_to_the_dlq_on_the_first_attempt()
+    {
+        Assert.False(FailureClassifier.ShouldRetry(new UnknownJobException(Guid.NewGuid()), attempt: 1, maxAttempts: 3));
+        Assert.False(FailureClassifier.ShouldRetry(new InvalidOperationException("bug"), attempt: 1, maxAttempts: 3));
+    }
 }
