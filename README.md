@@ -96,10 +96,11 @@ cd web && npm install && npm run dev        # http://localhost:5173, proxies /ap
 ### Key architectural choices
 
 1. **One Kafka message per job, not per page.** The worker crawls breadth-first, fetching up to 4 pages at a time inside one job. One message per page sounds more event-driven, but with Kafka it gains little:
-   - All messages of one job would share a key, so one partition, so one consumer. A single job would not run in parallel anyway.
-   - Knowing when a job is finished would need distributed counters.
+   - If page messages were keyed by job, they would all land on one partition, so one consumer: no more parallelism than now.
+   - Keyed by URL instead, one job's pages would spread over workers, but then "visit each URL once", the page limit and the depth limit become shared state that every worker must check in the database for every link.
+   - Knowing when a job is finished would need a distributed "pages still in flight" counter, and the BFS order (and so a reproducible tree under the page limit) would be lost.
 
-   With one message per job, completion is simply "the BFS finished". Different jobs still run in parallel across 3 partitions and any number of worker containers. *Trade-off:* one big job cannot be spread over several workers.
+   With one message per job, completion is simply "the BFS finished", and redelivery means re-running one idempotent crawl. Different jobs still run in parallel across 3 partitions and any number of worker containers. *Trade-off:* one big job cannot be spread over several workers, and a crash re-crawls the job from the start instead of resuming. Per-page messages would be the right move for very large crawls (thousands of pages per job).
 2. **The worker writes results directly to the database.** It does not send result events back for the API to store. That means fewer moving parts and fewer chances for things to get out of sync. *Trade-off:* both services share one schema. The API owns the migrations, through the one-shot `migrator`.
 3. **Breadth-first crawl, one level at a time, with a fixed claim order.** Pages within a depth level are fetched in parallel and saved as soon as each finishes. The next level's URLs are claimed *between* levels, in the order the links were found. So the same input always gives the same page set and the same parents, even under the page limit. That is what makes a re-run reproduce identical rows.
 4. **The domain has no dependencies.** HTML parsing sits behind `IHtmlLinkExtractor` and storage behind `IJobRepository` / `IPageStore`, so all crawl rules can be unit-tested without I/O.
@@ -342,6 +343,7 @@ Verified manually on the running stack: the happy path, a duplicate Kafka messag
 - **No authentication or authorization.** Anyone who can reach the API can create, read and cancel any job. Production would put the API behind an identity provider, store an owner id on each job and filter every query by it.
 - **No SSRF protection.** The worker fetches whatever the URL points to, including `localhost`, private IP ranges and cloud metadata addresses, and follows redirects without re-checking the target. The fix: a `SocketsHttpHandler.ConnectCallback` that resolves the host and refuses private, loopback and link-local addresses before connecting. It runs for every connection, including redirect hops, and closes DNS-rebinding tricks too. The demo site would need an explicit development allow-list.
 - **Development credentials.** Postgres uses a fixed password from `docker-compose.yml`, and Kafka and Kafka UI have no authentication. Their host ports are bound to `127.0.0.1`, so they are reachable only from this machine. Production would use secrets and a least-privilege database role.
+- **No data retention.** Jobs, pages and edges are kept forever; PostgreSQL has no row TTL. Deleting a job already removes its pages and edges (`ON DELETE CASCADE`), so a cleanup only has to delete old jobs. See "Next".
 - **No frontend tests.**
 
 ---
@@ -397,3 +399,4 @@ Verified manually on the running stack: the happy path, a duplicate Kafka messag
 6. Children loaded per tree node, keyset pagination, and caching of completed trees.
 7. Resuming a redelivered job from its stored frontier instead of re-crawling.
 8. SSE for live progress; frontend tests (Vitest + React Testing Library).
+9. **Retention.** A daily background task deletes jobs that finished more than N days ago (configurable, e.g. 30), in small batches so no table stays locked for long; the cascade removes their pages and edges. At larger scale, partition `pages` and `page_edges` by month and drop whole old partitions, which is instant and leaves no table bloat.
